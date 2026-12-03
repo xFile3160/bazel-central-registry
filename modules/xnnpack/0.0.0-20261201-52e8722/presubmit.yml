@@ -1,0 +1,50 @@
+matrix:
+  platform:
+    - ubuntu2004
+    - macos
+  bazel:
+    - 7.x
+    - 8.x
+    - 9.x
+tasks:
+  verify_targets:
+    name: Verify build targets
+    platform: ${{ platform }}
+    bazel: ${{ bazel }}
+    build_targets:
+      - "@xnnpack//kernels:kernel_headers"
+      - "@xnnpack//kernels:f32_gemm"
+      - "@xnnpack//kernels:f32_igemm"
+      - "@xnnpack//kernels:f16_gemm"
+      - "@xnnpack//kernels:f16_igemm"
+      - "@xnnpack//kernels:f32_dwconv"
+      - "@xnnpack//kernels:f16_dwconv"
+      - "@xnnpack//kernels:f32_ibilinear"
+      - "@xnnpack//kernels:f16_ibilinear"
+      - "@xnnpack//kernels:f32_f16_vcvt"
+      - "@xnnpack//kernels:f32_vbinary"
+      - "@xnnpack//kernels:f16_vbinary"
+      - "@xnnpack//kernels:f32_vclamp"
+      - "@xnnpack//kernels:f32_vsigmoid"
+      - "@xnnpack//kernels:f16_vsigmoid"
+      - "@xnnpack//kernels:microparams_init"
+      - "@xnnpack//kernels:packing"
+      - "@xnnpack//kernels:indirection"
+      - "@xnnpack//kernels:f16_vclamp"
+      - "@xnnpack//kernels:f32_vhswish"
+      - "@xnnpack//kernels:f16_vhswish"
+      - "@xnnpack//kernels:f32_vexp"
+      - "@xnnpack//kernels:f16_vexp"
+      - "@xnnpack//kernels:f32_vneg"
+      - "@xnnpack//kernels:f16_vneg"
+      - "@xnnpack//kernels:f32_rdsum"
+      - "@xnnpack//kernels:f16_rdsum"
+      - "@xnnpack//kernels:f32_vmulcaddc"
+      - "@xnnpack//kernels:f16_vmulcaddc"
+      - "@xnnpack//kernels:qu8_f32_vcvt"
+      - "@xnnpack//kernels:pf32_gemm"
+      - "@xnnpack//kernels:pf16_gemm"
+      - "@xnnpack//kernels:x32_pack_lh"
+      - "@xnnpack//kernels:x16_pack_lh"
+      - "@xnnpack//kernels:f32_vlrelu"
+      - "@xnnpack//kernels:f16_vlrelu"

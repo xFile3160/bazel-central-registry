@@ -1,0 +1,842 @@
+diff --git a/kernels/BUILD.bazel b/kernels/BUILD.bazel
+new file mode 100644
+--- /dev/null
++++ b/kernels/BUILD.bazel
+@@ -0,0 +1,584 @@
++# Cromatica's file, added by the xnnpack registry module's patch; not part of XNNPACK.
++#
++# XNNPACK's micro-kernels and weight packers, without its runtime, subgraph,
++# operators, caches, thread pool, cpuinfo or logging. Each kernel library holds
++# the production kernels XNNPACK's configs pick for that family: on x86-64 for
++# a CPU with AVX2, FMA3 and F16C and, for float32, the SSE2 baseline; on
++# AArch64 for NEON with FMA and, for float16, ARMv8.2 FP16 arithmetic, with the
++# per-core assembly. The SME2 libraries (pf32_gemm, pf16_gemm, x32_pack_lh,
++# x16_pack_lh) hold XNNPACK's own SME2 kernels instead (see kernels.bzl). A
++# library is empty on a CPU it does not list. The sources are XNNPACK's files
++# in the root package, compiled unchanged; LICENSE is their notice.
++
++load("@rules_cc//cc:cc_library.bzl", "cc_library")
++load("//:build_srcs.bzl", "MICROKERNEL_DEFS")
++load(":kernels.bzl", "xnn_kernels")
++
++package(default_visibility = ["//visibility:public"])
++
++# The headers a kernel and its caller include, and the kernel declarations.
++cc_library(
++    name = "kernel_headers",
++    hdrs = [
++        "//:include/xnnpack.h",
++        "//:src/xnnpack/common.h",
++        "//:src/xnnpack/dwconv.h",
++        "//:src/xnnpack/fp16.h",
++        "//:src/xnnpack/gemm.h",
++        "//:src/xnnpack/ibilinear.h",
++        "//:src/xnnpack/igemm.h",
++        "//:src/xnnpack/intrinsics-polyfill.h",
++        "//:src/xnnpack/math.h",
++        "//:src/xnnpack/microfnptr.h",
++        "//:src/xnnpack/microparams.h",
++        "//:src/xnnpack/pack-lh.h",
++        "//:src/xnnpack/prefetch.h",
++        "//:src/xnnpack/raddstoreexpminusmax.h",
++        "//:src/xnnpack/reduce.h",
++        "//:src/xnnpack/simd/f32-avx.h",
++        "//:src/xnnpack/simd/f16-neonfp16arith.h",
++        "//:src/xnnpack/simd/f32-avx-base.h",
++        "//:src/xnnpack/simd/f32-fma3.h",
++        "//:src/xnnpack/simd/f32-neon.h",
++        "//:src/xnnpack/simd/f32-sse2.h",
++        "//:src/xnnpack/simd/f32-sse2-base.h",
++        "//:src/xnnpack/unaligned.h",
++        "//:src/xnnpack/vbinary.h",
++        "//:src/xnnpack/vcvt.h",
++        "//:src/xnnpack/vmulcaddc.h",
++        "//:src/xnnpack/vunary.h",
++    ],
++    data = ["//:LICENSE"],
++    # The declaration lists (.inc) declare an instruction set's kernels only
++    # when its XNN_ENABLE_* macro is set: these are the ones built here.
++    defines = select({
++        "@platforms//cpu:x86_64": [
++            "XNN_ENABLE_ASSEMBLY=1",
++            "XNN_ENABLE_SSE=1",
++            "XNN_ENABLE_SSE2=1",
++            "XNN_ENABLE_AVX=1",
++            "XNN_ENABLE_F16C=1",
++            "XNN_ENABLE_FMA3=1",
++            "XNN_ENABLE_AVX2=1",
++        ],
++        "@platforms//cpu:aarch64": [
++            "XNN_ENABLE_ASSEMBLY=1",
++            "XNN_ENABLE_ARM_FP16_VECTOR=1",
++        ],
++        "//conditions:default": [],
++    }),
++    textual_hdrs = ["//:src/xnnpack/assembly.h"] + ["//:" + f for f in MICROKERNEL_DEFS],
++    deps = [":pthreadpool_types"],
++)
++
++# include/xnnpack.h includes <pthreadpool.h> for `pthreadpool_t`; see the header.
++cc_library(
++    name = "pthreadpool_types",
++    hdrs = ["pthreadpool_types/pthreadpool.h"],
++    strip_include_prefix = "pthreadpool_types",
++    visibility = ["//visibility:private"],
++)
++
++_VBINARY_OPS = [
++    "-vadd-",
++    "-vaddc-",
++    "-vsub-",
++    "-vsubc-",
++    "-vrsubc-",
++    "-vmul-",
++    "-vmulc-",
++    "-vdiv-",
++    "-vdivc-",
++    "-vrdivc-",
++]
++
++xnn_kernels(
++    name = "f32_gemm",
++    aarch64 = [
++        "neonfma",
++        "neonfma_aarch64",
++        "aarch64",
++    ],
++    families = ["f32-gemm"],
++    x86_64 = [
++        "fma3",
++        ("amd64", ["-fma3-"]),
++        "sse",
++    ],
++)
++
++xnn_kernels(
++    name = "f32_igemm",
++    aarch64 = [
++        "neonfma",
++        "neonfma_aarch64",
++        "aarch64",
++    ],
++    families = ["f32-igemm"],
++    x86_64 = [
++        "fma3",
++        "sse",
++    ],
++)
++
++# On x86-64 XNNPACK's float16 GEMMs accumulate in float32 (f16-f32acc).
++xnn_kernels(
++    name = "f16_gemm",
++    aarch64 = [
++        "neonfp16arith",
++        "aarch64",
++    ],
++    families = [
++        "f16-gemm",
++        "f16-f32acc-gemm",
++    ],
++    x86_64 = [
++        "avx2",
++        "f16c",
++    ],
++)
++
++xnn_kernels(
++    name = "f16_igemm",
++    aarch64 = [
++        "neonfp16arith",
++        "aarch64",
++    ],
++    families = [
++        "f16-igemm",
++        "f16-f32acc-igemm",
++    ],
++    x86_64 = [
++        "avx2",
++        "f16c",
++    ],
++)
++
++# Unipass 9-tap (3x3) and 25-tap (5x5).
++xnn_kernels(
++    name = "f32_dwconv",
++    aarch64 = [
++        "neonfma",
++        "aarch64",
++    ],
++    families = ["f32-dwconv"],
++    match = [
++        "-9p",
++        "-25p",
++    ],
++    x86_64 = [
++        "fma3",
++        "sse",
++    ],
++)
++
++xnn_kernels(
++    name = "f16_dwconv",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-dwconv"],
++    match = [
++        "-9p",
++        "-25p",
++    ],
++    x86_64 = [
++        "fma3",
++        "f16c",
++    ],
++)
++
++xnn_kernels(
++    name = "f32_ibilinear",
++    aarch64 = ["neonfma"],
++    families = ["f32-ibilinear"],
++    x86_64 = ["sse"],
++)
++
++xnn_kernels(
++    name = "f16_ibilinear",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-ibilinear"],
++    x86_64 = ["fma3"],
++)
++
++xnn_kernels(
++    name = "f32_f16_vcvt",
++    aarch64 = ["neonfp16"],
++    families = [
++        "f32-f16-vcvt",
++        "f16-f32-vcvt",
++    ],
++    x86_64 = [
++        "f16c",
++        "sse2",
++    ],
++)
++
++xnn_kernels(
++    name = "f32_vbinary",
++    aarch64 = [
++        "neon",
++        "neon_aarch64",
++    ],
++    families = ["f32-vbinary"],
++    match = _VBINARY_OPS,
++    x86_64 = [
++        "avx",
++        "sse",
++    ],
++)
++
++xnn_kernels(
++    name = "f16_vbinary",
++    aarch64 = [
++        "neonfp16arith",
++        "neonfp16arith_aarch64",
++    ],
++    families = ["f16-vbinary"],
++    match = _VBINARY_OPS,
++    x86_64 = ["f16c"],
++)
++
++xnn_kernels(
++    name = "f32_vclamp",
++    aarch64 = ["neon"],
++    families = ["f32-vclamp"],
++    x86_64 = [
++        "avx",
++        "sse2",
++    ],
++)
++
++# The lut64 kernels (SSE2, NEON FMA) read XNNPACK's 2^(-k/64) table.
++xnn_kernels(
++    name = "f32_vsigmoid",
++    aarch64 = ["neonfma"],
++    families = ["f32-vsigmoid"],
++    x86_64 = [
++        "avx2",
++        "sse2",
++    ],
++    deps = [":table_exp2minus_k_over_64"],
++)
++
++cc_library(
++    name = "table_exp2minus_k_over_64",
++    srcs = ["//:src/tables/exp2minus-k-over-64.c"],
++    linkstatic = True,
++    visibility = ["//visibility:private"],
++    deps = [":kernel_headers"],
++)
++
++xnn_kernels(
++    name = "f16_vsigmoid",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-vsigmoid"],
++    x86_64 = ["avx2"],
++)
++
++xnn_kernels(
++    name = "f16_vclamp",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-vclamp"],
++    x86_64 = ["f16c"],
++)
++
++xnn_kernels(
++    name = "f32_vhswish",
++    aarch64 = ["neon"],
++    families = ["f32-vhswish"],
++    x86_64 = [
++        "fma3",
++        "sse2",
++    ],
++)
++
++xnn_kernels(
++    name = "f16_vhswish",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-vhswish"],
++    x86_64 = ["f16c"],
++)
++
++xnn_kernels(
++    name = "f32_vexp",
++    aarch64 = ["neon"],
++    families = ["f32-vexp"],
++    x86_64 = [
++        "fma3",
++        "sse2",
++    ],
++)
++
++# On x86-64 the float16 exponential computes in float32 (f16-f32acc).
++xnn_kernels(
++    name = "f16_vexp",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-vexp"],
++    x86_64 = ["f16c"],
++)
++
++# GELU, x * (1 + erf(x / sqrt(2))) / 2 by XNNPACK's rational approximation
++# of erf. float16: AArch64 alone (x86-64 has none; a caller widens to float32).
++xnn_kernels(
++    name = "f32_vgelu",
++    aarch64 = ["neon"],
++    families = ["f32-vgelu"],
++    x86_64 = ["fma3"],
++)
++
++xnn_kernels(
++    name = "f16_vgelu",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-vgelu"],
++    x86_64 = [],
++)
++
++# LeakyRelu, x at 0 and above and slope x below. Parameters:
++# xnn_f32_lrelu_params, xnn_f16_lrelu_params (the slope as float16).
++xnn_kernels(
++    name = "f32_vlrelu",
++    aarch64 = ["neon"],
++    families = ["f32-vlrelu"],
++    x86_64 = ["avx"],
++)
++
++xnn_kernels(
++    name = "f16_vlrelu",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-vlrelu"],
++    x86_64 = ["f16c"],
++)
++
++# Softmax's parts, as XNNPACK's softmax operator runs them: the largest value
++# of a row (rmax), then each exp(x - largest) stored and summed in one pass
++# (raddstoreexpminusmax).
++xnn_kernels(
++    name = "f32_rmax",
++    aarch64 = ["neon"],
++    families = ["f32-rminmax"],
++    match = ["-rmax-"],
++    x86_64 = ["avx"],
++)
++
++xnn_kernels(
++    name = "f32_raddstoreexpminusmax",
++    aarch64 = ["neonfma"],
++    families = ["f32-raddstoreexpminusmax"],
++    x86_64 = ["avx2"],
++    deps = [":table_exp2_k_over_64"],
++)
++
++# AArch64's raddstoreexpminusmax reads 2^(k/64) from a table.
++cc_library(
++    name = "table_exp2_k_over_64",
++    srcs = ["//:src/tables/exp2-k-over-64.c"],
++    linkstatic = True,
++    visibility = ["//visibility:private"],
++    deps = [":kernel_headers"],
++)
++
++xnn_kernels(
++    name = "f32_vneg",
++    aarch64 = ["neon"],
++    families = ["f32-vunary"],
++    match = ["-vneg-"],
++    x86_64 = [
++        "avx",
++        "sse2",
++    ],
++)
++
++xnn_kernels(
++    name = "f16_vneg",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-vunary"],
++    match = ["-vneg-"],
++    x86_64 = ["sse2"],
++)
++
++# Sums over rows that are not adjacent (7 rows a pass), times a scale: the
++# reduction of global average pooling. Parameters: xnn_init_f32_scale_scalar_params.
++xnn_kernels(
++    name = "f32_rdsum",
++    aarch64 = ["neon"],
++    families = ["f32-rdsum"],
++    x86_64 = [
++        "avx",
++        "sse2",
++    ],
++)
++
++# float16 in, float32 sums (f16-f32acc). Parameters:
++# xnn_init_f16_f32acc_scale_scalar_params.
++xnn_kernels(
++    name = "f16_rdsum",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-f32acc-rdsum"],
++    x86_64 = ["f16c"],
++)
++
++# y = x * scale[c] + bias[c], clamped; weights packed by
++# xnn_pack_f32_vmulcaddc_w (:packing). XNNPACK has no AVX or FMA3 one.
++xnn_kernels(
++    name = "f32_vmulcaddc",
++    aarch64 = ["neonfma"],
++    families = ["f32-vmulcaddc"],
++    x86_64 = ["sse"],
++)
++
++xnn_kernels(
++    name = "f16_vmulcaddc",
++    aarch64 = ["neonfp16arith"],
++    families = ["f16-vmulcaddc"],
++    x86_64 = ["fma3"],
++)
++
++# uint8 to float32 with a scale and zero point. Parameters:
++# xnn_init_qu8_f32_cvt_scalar_params.
++xnn_kernels(
++    name = "qu8_f32_vcvt",
++    aarch64 = ["neon"],
++    families = ["qu8-f32-vcvt"],
++    x86_64 = [
++        "avx2",
++        "sse2",
++    ],
++)
++
++# SME2 matrix kernels: XNNPACK's own, written with Arm's SME ACLE, which its
++# gen lists keep off the production list (its configurations pick the
++# KleidiAI wrappers of src/pf32-gemm/*-neonsme2.c instead, which need
++# KleidiAI). Each is a normal function that enters and leaves streaming mode
++# itself; a caller runs it only on a CPU with SME2. The tile is 2 x the
++# streaming vector length in 32-bit lanes a side (32 x 32 at 512 bits). The
++# left operand is packed first (x32_pack_lh, x16_pack_lh); the weights are
++# packed by xnn_pack_f32_gemm_goi_w (nr = the tile, kr = 1) or
++# xnn_pack_f16_gemm_goi_w (kr = 2) with the bias first. pf16 sums in float32
++# (SME's widening FMOPA) and writes float16. The defines that declare them
++# (XNN_ENABLE_ARM_SME2, XNN_ENABLE_ARM_SME_ACLE) reach their callers only.
++_SME_ABI_STUBS = select({
++    "@platforms//cpu:aarch64": [":arm_sme_abi_stubs"],
++    "//conditions:default": [],
++})
++
++xnn_kernels(
++    name = "pf32_gemm",
++    aarch64 = ["sme2"],
++    families = ["pf32-gemm"],
++    production = False,
++    x86_64 = [],
++    deps = _SME_ABI_STUBS,
++)
++
++xnn_kernels(
++    name = "pf16_gemm",
++    aarch64 = ["sme2"],
++    families = ["pf16-gemm"],
++    production = False,
++    x86_64 = [],
++    deps = _SME_ABI_STUBS,
++)
++
++xnn_kernels(
++    name = "x32_pack_lh",
++    aarch64 = ["sme2"],
++    families = ["x32-pack-lh"],
++    production = False,
++    x86_64 = [],
++    deps = _SME_ABI_STUBS,
++)
++
++xnn_kernels(
++    name = "x16_pack_lh",
++    aarch64 = ["sme2"],
++    families = ["x16-pack-lh"],
++    production = False,
++    x86_64 = [],
++    deps = _SME_ABI_STUBS,
++)
++
++# Weak, empty definitions of the AAPCS64 SME support routines the streaming
++# kernels call (__arm_tpidr2_save, __arm_sme_state, ...), for a platform
++# whose runtime lacks them; XNNPACK's own target of the same name. Never
++# link-time optimised: the calls to them appear only when the kernels are
++# compiled to machine code, which under a consumer's -flto is after the
++# linker has loaded its bitcode (Apple's linker then refuses the object).
++cc_library(
++    name = "arm_sme_abi_stubs",
++    srcs = ["//:src/arm-sme-abi-stubs.c"],
++    copts = ["-fno-lto"],
++    linkstatic = True,
++    local_defines = [
++        "XNN_ENABLE_ARM_SME2=1",
++        "XNN_ENABLE_ARM_SME_ACLE=1",
++    ],
++    target_compatible_with = ["@platforms//cpu:aarch64"],
++    visibility = ["//visibility:private"],
++    deps = [":kernel_headers"],
++)
++
++# Parameter initialisers (xnn_init_f32_minmax_scalar_params and the others).
++cc_library(
++    name = "microparams_init",
++    srcs = [
++        "//:src/microparams-init.c",
++        "//:src/xnnpack/requantization.h",
++    ],
++    hdrs = ["//:src/xnnpack/microparams-init.h"],
++    linkstatic = True,
++    deps = [":kernel_headers"],
++)
++
++# Type headers shared by the packers and the indirection builders.
++cc_library(
++    name = "config_types",
++    hdrs = [
++        "//:src/xnnpack/config-types.h",
++        "//:src/xnnpack/hardware-config.h",
++    ],
++    visibility = ["//visibility:private"],
++    deps = [":kernel_headers"],
++)
++
++# XNNPACK's reference weight packers (src/reference/packing.cc): gemm GOI and
++# GIO, conv GOKI and KGO, dwconv GHW and HWG, in float32, float16 and float32
++# to float16. Built without KleidiAI; logging compiled out.
++cc_library(
++    name = "packing",
++    srcs = [
++        "//:src/reference/packing.cc",
++        "//:src/xnnpack/log.h",
++    ],
++    hdrs = ["//:src/xnnpack/pack.h"],
++    linkstatic = True,
++    local_defines = ["XNN_LOG_LEVEL=0"],
++    deps = [
++        ":config_types",
++        ":kernel_headers",
++        ":microparams_init",
++    ],
++)
++
++# xnn_indirection_init_conv2d, _dwconv2d, _resize_bilinear2d_hwc_f32/_f16 and
++# the other builders of src/indirection.c. It includes src/xnnpack/operator.h
++# for one struct, which brings the operator and compute headers (types only).
++cc_library(
++    name = "indirection",
++    srcs = [
++        "//:src/indirection.c",
++        "//:src/xnnpack/compute.h",
++        "//:src/xnnpack/microkernel-type.h",
++        "//:src/xnnpack/microkernel-type-defs.inc",
++        "//:src/xnnpack/node-type.h",
++        "//:src/xnnpack/node-type-defs.inc",
++        "//:src/xnnpack/operator.h",
++        "//:src/xnnpack/operator-type.h",
++        "//:src/xnnpack/operator-type-defs.inc",
++    ],
++    hdrs = ["//:src/xnnpack/indirection.h"],
++    linkstatic = True,
++    deps = [
++        ":config_types",
++        ":kernel_headers",
++    ],
++)
+diff --git a/kernels/kernels.bzl b/kernels/kernels.bzl
+new file mode 100644
+--- /dev/null
++++ b/kernels/kernels.bzl
+@@ -0,0 +1,141 @@
++# Cromatica's file, added by the xnnpack registry module's patch; not part of XNNPACK.
++"""Selects XNNPACK micro-kernel sources from XNNPACK's own production lists.
++
++`gen/*_microkernels.bzl` (XNNPACK's generated lists) name, per instruction
++set, the production kernels: the ones some `src/configs/*-config.c` picks.
++`xnn_kernels` keeps those of one family (a `src/<family>/` directory),
++optionally narrowed by substrings of the file name, and compiles each
++instruction set's share with that instruction set's flags. The `sme2` set is
++the exception: its kernels (XNNPACK's own, written with Arm's SME ACLE) are on
++XNNPACK's non-production list, because its configurations pick the KleidiAI
++kernels instead, which this module does not build; `xnn_kernels` takes them
++from that list (`production = False`).
++"""
++
++load("@rules_cc//cc:cc_library.bzl", "cc_library")
++load(
++    "//gen:microkernels.bzl",
++    "non_prod_asm_srcs_for_arch",
++    "non_prod_c_srcs_for_arch",
++    "prod_asm_srcs_for_arch",
++    "prod_c_srcs_for_arch",
++)
++
++# Compiler flags per instruction set, as XNNPACK's build_params.bzl gives them
++# to GCC-like compilers on x86 and AArch64.
++_ISA_COPTS = {
++    # x86-64.
++    "sse": ["-msse", "-mno-sse2"],
++    "sse2": ["-msse2", "-mno-sse3"],
++    "avx": ["-mavx", "-mno-avx2", "-mno-f16c", "-mno-fma"],
++    "f16c": ["-mf16c", "-mno-avx2", "-mno-fma"],
++    "fma3": ["-mf16c", "-mfma", "-mno-avx2"],
++    "avx2": ["-mf16c", "-mfma", "-mavx2"],
++    "amd64": [],  # only its FMA3 assembly is taken here
++    # AArch64.
++    "neon": [],
++    "neon_aarch64": [],
++    "neonfma": [],
++    "neonfma_aarch64": [],
++    "neonfp16": [],
++    "neonfp16arith": ["-march=armv8.2-a+fp16"],
++    "neonfp16arith_aarch64": ["-march=armv8.2-a+fp16"],
++    "aarch64": ["-march=armv8.2-a+fp16"],
++    # XNNPACK's build_params.bzl: SME2 and FP16 without +sve, so that nothing
++    # outside a streaming function is vectorised for SVE (Apple's cores have
++    # SME2 and no SVE).
++    "sme2": ["-march=armv8.2-a+sme2+fp16"],
++}
++
++# The defines an instruction set's sources need to compile their code, and a
++# caller to see their declarations (src/xnnpack/*.h declare the SME ACLE
++# kernels under these macros only).
++_ISA_DEFINES = {
++    "sme2": [
++        "XNN_ENABLE_ARM_SME2=1",
++        "XNN_ENABLE_ARM_SME_ACLE=1",
++    ],
++}
++
++_CPUS = ("x86_64", "aarch64")
++
++def xnn_kernel_srcs(isa, families, match = [], production = True):
++    """XNNPACK's sources of `families` for one instruction set.
++
++    Args:
++      isa: an instruction-set name of XNNPACK's gen lists (`fma3`, `aarch64`, ...).
++      families: kernel directories under `src/` (`f32-gemm`, ...).
++      match: if given, a file is kept only when its path contains one of these.
++      production: XNNPACK's production list, or its non-production one.
++
++    Returns:
++      Labels of the kept files in XNNPACK's root package.
++    """
++    if production:
++        listed = prod_c_srcs_for_arch(isa) + prod_asm_srcs_for_arch(isa)
++    else:
++        listed = non_prod_c_srcs_for_arch(isa) + non_prod_asm_srcs_for_arch(isa)
++    kept = []
++    for path in listed:
++        if not [f for f in families if path.startswith("src/" + f + "/")]:
++            continue
++        if match and not [m for m in match if m in path]:
++            continue
++        kept.append("//:" + path)
++    return kept
++
++def xnn_kernels(name, families, x86_64, aarch64, match = [], deps = [], production = True):
++    """One public kernel library, empty on a CPU it does not list.
++
++    Each instruction set becomes a private library compiled with its flags;
++    the public library depends on the ones of the CPU being built for, and
++    carries their defines to its callers.
++
++    Args:
++      name: the public library.
++      families: kernel directories under `src/`.
++      x86_64: instruction sets taken on x86-64, each `isa` or `(isa, match)`.
++      aarch64: instruction sets taken on AArch64, likewise.
++      match: file-name substrings that narrow every instruction set's share.
++      deps: further dependencies of every library (tables).
++      production: take XNNPACK's production list, or its non-production one.
++    """
++    per_cpu = {}
++    defines = {}
++    for cpu, isas in zip(_CPUS, (x86_64, aarch64)):
++        libs = []
++        defines[cpu] = []
++        for entry in isas:
++            isa, isa_match = (entry, match) if type(entry) == "string" else entry
++            kept = xnn_kernel_srcs(isa, families, isa_match, production)
++            if not kept:
++                fail("%s: XNNPACK lists no %s kernel of %s" % (name, isa, families))
++            lib = "%s_%s" % (name, isa)
++            cc_library(
++                name = lib,
++                srcs = kept,
++                copts = _ISA_COPTS[isa],
++                local_defines = _ISA_DEFINES.get(isa, []),
++                linkstatic = True,
++                target_compatible_with = ["@platforms//cpu:" + cpu],
++                visibility = ["//visibility:private"],
++                deps = [":kernel_headers"] + deps,
++            )
++            libs.append(":" + lib)
++            defines[cpu] += [d for d in _ISA_DEFINES.get(isa, []) if d not in defines[cpu]]
++        per_cpu[cpu] = libs
++    cc_library(
++        name = name,
++        defines = select({
++            "@platforms//cpu:x86_64": defines["x86_64"],
++            "@platforms//cpu:aarch64": defines["aarch64"],
++            "//conditions:default": [],
++        }),
++        linkstatic = True,
++        visibility = ["//visibility:public"],
++        deps = [":kernel_headers"] + deps + select({
++            "@platforms//cpu:x86_64": per_cpu["x86_64"],
++            "@platforms//cpu:aarch64": per_cpu["aarch64"],
++            "//conditions:default": [],
++        }),
++    )
+diff --git a/kernels/pthreadpool_types/pthreadpool.h b/kernels/pthreadpool_types/pthreadpool.h
+new file mode 100644
+--- /dev/null
++++ b/kernels/pthreadpool_types/pthreadpool.h
+@@ -0,0 +1,102 @@
++// Cromatica's file, added by the xnnpack registry module's patch; not part of
++// XNNPACK or of pthreadpool.
++//
++// XNNPACK's headers include <pthreadpool.h> for type names only:
++// include/xnnpack.h names `pthreadpool_t` in its operator and runtime
++// declarations, and src/xnnpack/compute.h (reached from src/indirection.c
++// through src/xnnpack/operator.h) names the task types in a union. The kernel
++// libraries of this module build neither the runtime nor the operators, so
++// this header gives those names and nothing else: no pthreadpool function is
++// declared, and no file this module compiles calls through a task type.
++
++#ifndef CROMATICA_XNNPACK_PTHREADPOOL_TYPES_H_
++#define CROMATICA_XNNPACK_PTHREADPOOL_TYPES_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct pthreadpool* pthreadpool_t;
++
++typedef void (*pthreadpool_task_1d_t)(void*, size_t);
++typedef void (*pthreadpool_task_1d_with_thread_t)(void*, size_t, size_t);
++typedef void (*pthreadpool_task_1d_tile_1d_t)(void*, size_t, size_t);
++typedef void (*pthreadpool_task_1d_tile_1d_dynamic_with_id_t)(void*, uint32_t,
++                                                               size_t, size_t);
++typedef void (*pthreadpool_task_1d_tile_1d_dynamic_with_id_with_thread_t)(
++    void*, uint32_t, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_2d_t)(void*, size_t, size_t);
++typedef void (*pthreadpool_task_2d_with_thread_t)(void*, size_t, size_t,
++                                                  size_t);
++typedef void (*pthreadpool_task_2d_tile_1d_t)(void*, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_2d_tile_1d_dynamic_t)(void*, size_t, size_t,
++                                                      size_t);
++typedef void (*pthreadpool_task_2d_tile_1d_with_id_t)(void*, uint32_t, size_t,
++                                                      size_t, size_t);
++typedef void (*pthreadpool_task_2d_tile_1d_dynamic_with_id_t)(void*, uint32_t,
++                                                              size_t, size_t,
++                                                              size_t);
++typedef void (*pthreadpool_task_2d_tile_1d_dynamic_with_id_with_thread_t)(
++    void*, uint32_t, size_t, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_2d_tile_2d_t)(void*, size_t, size_t, size_t,
++                                              size_t);
++typedef void (*pthreadpool_task_2d_tile_2d_dynamic_t)(void*, size_t, size_t,
++                                                      size_t, size_t);
++typedef void (*pthreadpool_task_2d_tile_2d_with_id_t)(void*, uint32_t, size_t,
++                                                      size_t, size_t, size_t);
++typedef void (*pthreadpool_task_2d_tile_2d_dynamic_with_id_t)(void*, uint32_t,
++                                                              size_t, size_t,
++                                                              size_t, size_t);
++typedef void (*pthreadpool_task_3d_t)(void*, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_3d_tile_1d_t)(void*, size_t, size_t, size_t,
++                                              size_t);
++typedef void (*pthreadpool_task_3d_tile_1d_with_thread_t)(void*, size_t, size_t,
++                                                          size_t, size_t,
++                                                          size_t);
++typedef void (*pthreadpool_task_3d_tile_1d_dynamic_t)(void*, size_t, size_t,
++                                                      size_t, size_t);
++typedef void (*pthreadpool_task_3d_tile_1d_with_id_t)(void*, uint32_t, size_t,
++                                                      size_t, size_t, size_t);
++typedef void (*pthreadpool_task_3d_tile_1d_dynamic_with_id_t)(void*, uint32_t,
++                                                              size_t, size_t,
++                                                              size_t, size_t);
++typedef void (*pthreadpool_task_3d_tile_1d_with_id_with_thread_t)(
++    void*, uint32_t, size_t, size_t, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_3d_tile_1d_dynamic_with_id_with_thread_t)(
++    void*, uint32_t, size_t, size_t, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_3d_tile_2d_t)(void*, size_t, size_t, size_t,
++                                              size_t, size_t);
++typedef void (*pthreadpool_task_3d_tile_2d_dynamic_t)(void*, size_t, size_t,
++                                                      size_t, size_t, size_t);
++typedef void (*pthreadpool_task_3d_tile_2d_with_id_t)(void*, uint32_t, size_t,
++                                                      size_t, size_t, size_t,
++                                                      size_t);
++typedef void (*pthreadpool_task_3d_tile_2d_dynamic_with_id_t)(
++    void*, uint32_t, size_t, size_t, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_4d_t)(void*, size_t, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_4d_tile_2d_t)(void*, size_t, size_t, size_t,
++                                              size_t, size_t, size_t);
++typedef void (*pthreadpool_task_4d_tile_2d_dynamic_t)(void*, size_t, size_t,
++                                                      size_t, size_t, size_t,
++                                                      size_t);
++typedef void (*pthreadpool_task_4d_tile_2d_with_id_t)(void*, uint32_t, size_t,
++                                                      size_t, size_t, size_t,
++                                                      size_t, size_t);
++typedef void (*pthreadpool_task_4d_tile_2d_dynamic_with_id_t)(
++    void*, uint32_t, size_t, size_t, size_t, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_5d_t)(void*, size_t, size_t, size_t, size_t,
++                                      size_t);
++typedef void (*pthreadpool_task_5d_tile_2d_t)(void*, size_t, size_t, size_t,
++                                              size_t, size_t, size_t, size_t);
++typedef void (*pthreadpool_task_6d_tile_2d_t)(void*, size_t, size_t, size_t,
++                                              size_t, size_t, size_t, size_t,
++                                              size_t);
++
++#ifdef __cplusplus
++}  // extern "C"
++#endif
++
++#endif  // CROMATICA_XNNPACK_PTHREADPOOL_TYPES_H_

@@ -1,0 +1,11 @@
+{
+    "homepage": "https://github.com/google/XNNPACK",
+    "maintainers": [],
+    "repository": [
+        "github:google/XNNPACK"
+    ],
+    "versions": [
+        "0.0.0-20261201-52e8722"
+    ],
+    "yanked_versions": {}
+}
