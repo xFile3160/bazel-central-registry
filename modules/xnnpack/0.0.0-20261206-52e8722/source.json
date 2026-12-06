@@ -1,0 +1,9 @@
+{
+    "integrity": "sha256-FvTHXWI2yN/piJydrSEyuncQGxBmV68Ki0JmXwXpwr0=",
+    "patch_strip": 1,
+    "patches": {
+        "add_build_file.patch": "sha256-aK1hjVsuZ9h4uICe/DYKpBnQ5fb9Rno5+Z7Y0ezkZFk="
+    },
+    "strip_prefix": "XNNPACK-52e8722da7b03247613d52664dfc43346352b193",
+    "url": "https://github.com/google/XNNPACK/archive/52e8722da7b03247613d52664dfc43346352b193.tar.gz"
+}
